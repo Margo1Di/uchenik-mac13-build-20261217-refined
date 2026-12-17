@@ -221,7 +221,11 @@ db.close()
     # TCC не изменяем и запросы разрешений не подтверждаем вместо человека.
     report.setdefault('system_audio_note', ('Hosted runner: реальная запись выбранного приложения, изоляция чужого звука '
                                    'и выдача разрешения пользователем этим прогоном не проверены.'))
-    run([sys.executable, 'probes/verify-refined-native.py', str(child.pid), home, str(evidence)], env=env, timeout=240)
+    native = subprocess.run([sys.executable, 'probes/verify-refined-native.py', str(child.pid), home, str(evidence)],
+                            env=env, timeout=240, capture_output=True, text=True)
+    (evidence/'native-stdout.txt').write_text(native.stdout, encoding='utf-8')
+    (evidence/'native-stderr.txt').write_text(native.stderr, encoding='utf-8')
+    assert native.returncode == 0, 'Native acceptance: '+native.stderr[-2000:]
     assert asr_ok, report['file_asr_cases']
     report['status'] = 'PARTIAL: установка/запуск/file-ASR проверены; реальный захват и Gatekeeper отдельно'
 except Exception as exc:

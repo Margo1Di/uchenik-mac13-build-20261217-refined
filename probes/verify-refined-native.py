@@ -36,6 +36,7 @@ def ax(action='inspect', name=''):
     if done.returncode: raise RuntimeError(done.stderr[:1000])
     return json.loads(done.stdout)
 def click(name):
+    report['last_action']=name
     result=ax('click',name);time.sleep(1.5);return result
 
 def shot(name):
@@ -69,5 +70,13 @@ try:
     assert c.execute('select count(*) from kb_approval_grants').fetchone()[0]==0
     report.update(status='PASS',native_local_consent='PASS',declined_without_write=True,
                   applied_executions=0,webinar_modes='PASS',screenshots_are_native=True)
+except Exception as exc:
+    report['error']=type(exc).__name__+': '+str(exc)[:2000]
+    try:
+        (out/'native-failure-controls.json').write_text(json.dumps(ax(),ensure_ascii=False,indent=2),encoding='utf-8')
+        shot('native-failure')
+    except Exception as diagnostic:
+        report['diagnostic_error']=str(diagnostic)[:1000]
+    raise
 finally:
     (out/'native-refined.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
