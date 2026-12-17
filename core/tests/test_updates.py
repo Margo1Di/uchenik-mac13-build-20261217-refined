@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-os.environ["UCHENIK_HOME"] = tempfile.mkdtemp(prefix="uchenik-upd-")
+os.environ["UCHENIK_HOME"] = str(Path(tempfile.mkdtemp(prefix="uchenik-upd-")).resolve())
 
 from uchenik import update_source  # noqa: E402
 from uchenik.paths import data_dir  # noqa: E402
@@ -19,7 +19,8 @@ from uchenik.update_verify import checksum_line, reset_public_key, use_public_ke
 
 class UpdateSourceTests(unittest.TestCase):
     def setUp(self):
-        os.environ["UCHENIK_HOME"] = tempfile.mkdtemp(prefix="uchenik-upd-case-")
+        # macOS /var → /private/var: искусственный профиль не должен быть ссылкой.
+        os.environ["UCHENIK_HOME"] = str(Path(tempfile.mkdtemp(prefix="uchenik-upd-case-")).resolve())
         os.environ["GH_TOKEN"] = "token-must-not-leak"
         self.calls = []
         self.repo_patch = patch("uchenik.update_source.UPDATE_REPOSITORY", "example/uchenik")
@@ -125,6 +126,7 @@ class UpdateSourceTests(unittest.TestCase):
         self.assertTrue(checked["can_download"])
         self.assertEqual(checked["seen"], "0.2.0")
         self.assertIn("0.2.0", checked["summary"])
+        self.assertEqual(saved.get("status"), "completed", saved)
         self.assertEqual(saved["name"], name)
         self.assertTrue(saved["verified"])
         self.assertIn("не запускает", saved["summary"])
