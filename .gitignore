@@ -1,0 +1,24 @@
+# Только переносимые исходники. Доказательства запуска остаются локальными.
+__pycache__/
+*.pyc
+.pytest_cache/
+mac-evidence/
+mac-package/
+downloaded/
+dist/
+build/
+models/
+node_modules/
+target/
+binaries/
+package.json
+package-lock.json
+src-tauri/tauri.macos.conf.json
+platform/macos/requirements-resolved.txt
+platform/macos/legacy/uchenik-mac-legacy
+*.log
+.env
+*.token
+*.sqlite
+*.db
+*.session

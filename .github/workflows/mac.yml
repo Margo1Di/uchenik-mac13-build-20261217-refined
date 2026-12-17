@@ -1,0 +1,221 @@
+name: mac-build-and-verify
+on:
+  workflow_dispatch:
+    inputs:
+      package_run_id:
+        description: 'Existing package run to verify without rebuilding'
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  PYTHONDONTWRITEBYTECODE: '1'
+  OPENTELE_NO_FETCH: '1'
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+jobs:
+  build:
+    if: ${{ !inputs.package_run_id }}
+    name: build-${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Native host and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          python probes/install-mac-dependencies.py
+          mkdir -p mac-evidence
+          python -m pip install pytest
+          python probes/safe-tests.py
+      - name: Select newest SDK available on the native host
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected="$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)"
+          test -n "$selected"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          "$selected/Contents/Developer/usr/bin/xcodebuild" -version
+      - name: Build native audio adapters with availability guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=13.0 -O2 \
+            platform/macos/legacy/main.mm -framework Foundation -framework AVFAudio -framework AVFoundation \
+            -framework CoreAudio -framework AudioUnit -o platform/macos/legacy/uchenik-mac-legacy
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
+          cargo build --release --manifest-path platform/macos/capture/Cargo.toml
+      - name: Freeze production core and stage onedir
+        shell: bash
+        run: |
+          set -euo pipefail
+          python probes/prepare-mac.py
+          python probes/sign-mac-core.py dist/uchenik-core-runtime.app
+          test -d dist/uchenik-core-runtime.app/Contents/Frameworks
+          test -L dist/macos-layout/MacOS/_internal
+          mkdir -p src-tauri/binaries
+          cp dist/uchenik-core-runtime.app/Contents/MacOS/uchenik-core src-tauri/binaries/uchenik-core-${{ matrix.target }}
+          chmod +x src-tauri/binaries/uchenik-core-${{ matrix.target }}
+      - name: Build application and disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME/.cargo=/cargo"
+          npx tauri icon src-tauri/icons/icon.png -o src-tauri/icons
+          hdiutil() {
+            if [[ "${1:-}" != create ]]; then
+              command hdiutil "$@"
+              return $?
+            fi
+            local attempt status
+            for attempt in 1 2 3; do
+              if command hdiutil "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [[ "$attempt" -eq 3 ]]; then
+                return "$status"
+              fi
+              echo "::warning::hdiutil create failed (attempt $attempt/3); retrying in 10s" >&2
+              sleep 10
+            done
+          }
+          export -f hdiutil
+          npx tauri build --target '${{ matrix.target }}' --config src-tauri/tauri.macos.conf.json --bundles app,dmg
+          app="$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' -type d)"
+          test -n "$app"
+          python probes/verify-refined-bundle.py "$app" '${{ matrix.arch }}' mac-evidence
+          cargo test --manifest-path src-tauri/Cargo.toml macos_ui_acl -- --nocapture
+          mkdir -p mac-package
+          find src-tauri/target/${{ matrix.target }}/release/bundle/dmg -name '*.dmg' -exec cp {} mac-package/ \;
+          test "$(find mac-package -name '*.dmg' | wc -l | tr -d ' ')" = 1
+          shasum -a 256 mac-package/*.dmg > mac-package/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-package-${{ matrix.target }}
+          path: mac-package/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-build-evidence-${{ matrix.target }}
+          path: mac-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  verify:
+    name: verify-${{ matrix.target }}
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || inputs.package_run_id != '') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-package-${{ matrix.target }}
+          path: downloaded
+          run-id: ${{ inputs.package_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify downloaded checksum and install acceptance dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON'
+          from pathlib import Path
+          import hashlib
+          packages = list(Path('downloaded').glob('*.dmg'))
+          assert len(packages) == 1
+          with packages[0].open('rb') as f: digest = hashlib.file_digest(f,'sha256').hexdigest()
+          assert digest == Path('downloaded/SHA256SUMS').read_text().split()[0]
+          PYTHON
+          python probes/install-mac-dependencies.py
+          mkdir -p mac-evidence
+      - name: Prepare scoped TCC permissions on disposable hosted Mac
+        id: tcc
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Adapted from actions/runner-images at 1b21701a6aafc533a5654f178436b2c3e4beabef:
+          # images/macos/scripts/build/configure-tccdb-macos.sh and scripts/helpers/utils.sh.
+          # Only this disposable hosted runner; never disable SIP or reset TCC.
+          csrutil status > mac-evidence/sip-status.txt
+          cat > "$RUNNER_TEMP/uchenik-tcc-grant.sh" <<'TCC'
+          grant_tcc() {
+            local service="$1" client="$2" kind="$3" indirect="${4:-UNUSED}" db sql indirect_kind=NULL
+            # Identity comes from fixed paths/bundle IDs, not arbitrary SQL.
+            [[ "$service$client$indirect" != *"'"* ]] || return 2
+            if [[ "$service" == kTCCServiceAppleEvents ]]; then indirect_kind=0; fi
+            sql="INSERT INTO access (service,client,client_type,auth_value,auth_reason,auth_version,csreq,policy_id,indirect_object_identifier_type,indirect_object_identifier,indirect_object_code_identity,flags,last_modified,pid,pid_version,boot_uuid,last_reminded) VALUES ('$service','$client',$kind,2,0,1,NULL,NULL,$indirect_kind,'$indirect',NULL,0,strftime('%s','now'),NULL,NULL,'UNUSED',strftime('%s','now')) ON CONFLICT(service,client,client_type,indirect_object_identifier) DO UPDATE SET auth_value=2,auth_reason=0,last_modified=strftime('%s','now');"
+            for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+              sudo -n test -f "$db" || return 3
+              sudo -n sqlite3 -cmd '.timeout 5000' "$db" "$sql" || return
+              printf '%s\t' "${db#"$HOME"}"
+              sudo -n sqlite3 -cmd '.timeout 5000' "$db" "SELECT service,client,client_type,auth_value,indirect_object_identifier FROM access WHERE service='$service' AND client='$client' AND client_type=$kind AND indirect_object_identifier='$indirect' AND auth_value=2;" || return
+              test "$(sudo -n sqlite3 -cmd '.timeout 5000' "$db" "SELECT count(*) FROM access WHERE service='$service' AND client='$client' AND client_type=$kind AND indirect_object_identifier='$indirect' AND auth_value=2;")" = 1 || return 4
+            done
+          }
+          TCC
+          source "$RUNNER_TEMP/uchenik-tcc-grant.sh"
+          python_path="$(python -I -c 'import sys; from pathlib import Path; print(Path(sys.executable).resolve())')"
+          {
+            for client in /bin/bash /usr/bin/osascript "$python_path" /usr/sbin/screencapture /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
+              if test -x "$client"; then
+                grant_tcc kTCCServiceScreenCapture "$client" 1
+              fi
+            done
+            for client in /bin/bash /usr/bin/osascript "$python_path" /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
+              if test -x "$client"; then
+                grant_tcc kTCCServiceAccessibility "$client" 1
+                grant_tcc kTCCServiceAppleEvents "$client" 1 com.apple.systemevents
+              fi
+            done
+          } > mac-evidence/tcc-grants.txt 2> mac-evidence/tcc-grants.stderr.txt
+      - name: Launch native app and core, VAD and real system dialogs
+        shell: bash
+        run: python probes/verify-mac.py downloaded/*.dmg '${{ matrix.target }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-native-evidence-${{ matrix.target }}
+          path: mac-evidence/
+          if-no-files-found: error
+          retention-days: 7
