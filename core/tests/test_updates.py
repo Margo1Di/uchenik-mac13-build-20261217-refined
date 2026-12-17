@@ -81,7 +81,7 @@ class UpdateSourceTests(unittest.TestCase):
         private = Ed25519PrivateKey.generate()
         public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         key_id = b"testkey!"
-        name = "Uchenik_0.2.0_windows-setup.exe"
+        name = asset_name("0.2.0") or "Uchenik_0.2.0_windows-setup.exe"
         payload = b"installer"
         sums = checksum_line(hashlib.sha256(payload).hexdigest(), name)
         signature = private.sign(hashlib.blake2b(sums).digest())
@@ -118,8 +118,8 @@ class UpdateSourceTests(unittest.TestCase):
                 (folder / pattern).write_bytes(payload)
 
         with patch("uchenik.update_source.shutil.which", return_value="/usr/bin/gh"), patch(
-            "uchenik.update_source.sys.platform", "win32"
-        ), patch("uchenik.update_source.subprocess.run", self._gh(listed, write=write)):
+            "uchenik.update_source.subprocess.run", self._gh(listed, write=write)
+        ):
             checked = check_update()
             saved = download_update()
         self.assertTrue(checked["can_download"])
@@ -138,26 +138,27 @@ class UpdateSourceTests(unittest.TestCase):
         listed = [{"tagName": "uchenik-0.2.0", "isDraft": False}]
         ready = data_dir() / "updates" / "ready"
         ready.mkdir(parents=True)
-        previous = ready / "Uchenik_0.2.0_windows-setup.exe"
+        name = asset_name("0.2.0") or "Uchenik_0.2.0_windows-setup.exe"
+        previous = ready / name
         previous.write_bytes(b"old-good")
 
         def write():
             argv = self.calls[-1][0] if self.calls else []
-            if "download" not in argv or argv[argv.index("--pattern") + 1] != "Uchenik_0.2.0_windows-setup.exe":
+            if "download" not in argv or argv[argv.index("--pattern") + 1] != name:
                 return
             folder = Path(argv[argv.index("--dir") + 1])
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "Uchenik_0.2.0_windows-setup.exe").write_bytes(b"new-untrusted")
+            (folder / name).write_bytes(b"new-untrusted")
 
         with patch("uchenik.update_source.shutil.which", return_value="/usr/bin/gh"), patch(
-            "uchenik.update_source.sys.platform", "win32"
-        ), patch("uchenik.update_source.subprocess.run", self._gh(listed, write=write)):
+            "uchenik.update_source.subprocess.run", self._gh(listed, write=write)
+        ):
             saved = download_update()
         self.assertEqual(saved["status"], "failed")
         self.assertFalse(saved["verified"])
         self.assertIn("не запускает", saved["summary"])
         self.assertEqual(previous.read_bytes(), b"old-good")
-        self.assertFalse((data_dir() / "updates" / "staging" / "Uchenik_0.2.0_windows-setup.exe").exists())
+        self.assertFalse((data_dir() / "updates" / "staging" / name).exists())
 
     def test_current_release_is_not_offered_again(self):
         listed = [{"tagName": "uchenik-0.1.5", "isDraft": False}]

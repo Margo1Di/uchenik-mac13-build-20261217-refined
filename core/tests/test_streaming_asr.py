@@ -68,6 +68,8 @@ class StreamingASRTests(unittest.TestCase):
                 _lines=[], _segments=[], _failure=''))
             stack.enter_context(patch.object(loopback, '_selected_process', return_value=native))
             stack.enter_context(patch.object(loopback, '_receive_process', side_effect=receiver))
+            # Тот же синтетический поток на Mac; настоящий capture не запускается.
+            stack.enter_context(patch('uchenik.mac_capture.receive_process', side_effect=receiver))
             stack.enter_context(patch.object(loopback, 'data_dir', return_value=Path(home)))
             stack.enter_context(patch('uchenik.coursebook.trusted_session', return_value=True))
             stack.enter_context(patch.object(loopback, '_persist_segment', side_effect=lambda item, **kw: saved.append(item)))
