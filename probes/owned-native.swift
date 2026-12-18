@@ -42,6 +42,7 @@ var found = [AXUIElement]()
 var bars = [[String: Double]]()
 var count = 0
 var structure = [[String: Any]]()
+var visited = [AXUIElement]()
 // WebKit отдаёт AX-детей окна через отдельный системный WebContent-процесс.
 // До них доходим только от AXWindows точного PID; чужие корни не открываем.
 var webProcesses = [pid_t: String]()
@@ -58,6 +59,8 @@ func ownedProcess(_ actual: pid_t) -> Bool {
 }
 let started = ProcessInfo.processInfo.systemUptime
 func walk(_ node: AXUIElement, _ depth: Int) {
+    if visited.contains(where: { CFEqual($0, node) }) { return }
+    visited.append(node)
     count += 1
     guard count <= 7000, depth <= 35,
           ProcessInfo.processInfo.systemUptime - started < 15 else { fail("AX_SCAN_LIMIT") }
@@ -74,9 +77,27 @@ func walk(_ node: AXUIElement, _ depth: Int) {
         if labels.contains(wanted) { found.append(node) }
     }
     if role == "AXScrollBar" { bars.append(frame(node)) }
-    for child in attr(node, "AXChildren") as? [AXUIElement] ?? [] { walk(child, depth + 1) }
+    for key in ["AXChildren", "AXSheets"] {
+        for child in attr(node, key) as? [AXUIElement] ?? [] { walk(child, depth + 1) }
+    }
 }
 for window in windows { walk(window, 0) }
+// NSAlert может отсутствовать в AXWindows, но быть focused/main-окном того же приложения.
+var additionalWindows = [String]()
+for key in ["AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"] {
+    if let value = attr(root, key), CFGetTypeID(value) == AXUIElementGetTypeID() {
+        let node = value as! AXUIElement
+        var actual: pid_t = 0
+        if AXUIElementGetPid(node, &actual) == .success && actual == pid {
+            additionalWindows.append(key)
+            walk(node, 0)
+        }
+    }
+}
+for node in attr(root, "AXChildren") as? [AXUIElement] ?? [] {
+    let role = attr(node, "AXRole") as? String ?? ""
+    if ["AXWindow", "AXDialog", "AXSheet"].contains(role) { walk(node, 0) }
+}
 if action == "click" {
     guard found.count == 1 else { fail("OWN_CONTROL_MATCHES_\(found.count)_\(wanted)") }
     let result = AXUIElementPerformAction(found[0], kAXPressAction as CFString)
