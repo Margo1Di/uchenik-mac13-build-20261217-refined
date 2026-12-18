@@ -1,4 +1,4 @@
-// Проверочный клиент Accessibility: только переданный PID, без полей ввода и документов.
+// Проверочный клиент Accessibility: свой PID и отдельный точный системный диалог отказа.
 import AppKit
 import ApplicationServices
 import Foundation
@@ -14,7 +14,7 @@ guard CommandLine.arguments.count >= 3,
 }
 let action = CommandLine.arguments[2]
 let wanted = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : ""
-guard ["inspect", "click"].contains(action) else { fail("UNKNOWN_ACTION") }
+guard ["inspect", "click", "consent-inspect", "consent-decline"].contains(action) else { fail("UNKNOWN_ACTION") }
 guard AXIsProcessTrusted() else { fail("AX_NOT_TRUSTED") }
 app.activate(options: [.activateIgnoringOtherApps])
 let root = AXUIElementCreateApplication(pid)
@@ -97,6 +97,75 @@ for key in ["AXFocusedWindow", "AXMainWindow", "AXFocusedUIElement"] {
 for node in attr(root, "AXChildren") as? [AXUIElement] ?? [] {
     let role = attr(node, "AXRole") as? String ?? ""
     if ["AXWindow", "AXDialog", "AXSheet"].contains(role) { walk(node, 0) }
+}
+// CFUserNotificationDisplayAlert обслуживает системный UserNotificationCenter.
+// Читаем только его фиксированный executable, затем ровно один ожидаемый диалог.
+if action.hasPrefix("consent-") {
+    let services = NSWorkspace.shared.runningApplications.filter {
+        $0.executableURL?.resolvingSymlinksInPath().path ==
+            "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
+    }
+    var matches = [(AXUIElement, [AXUIElement], pid_t)]()
+    var inspectedWindows = 0
+    for service in services {
+        let serviceRoot = AXUIElementCreateApplication(service.processIdentifier)
+        AXUIElementSetMessagingTimeout(serviceRoot, 2)
+        var candidates = attr(serviceRoot, "AXWindows") as? [AXUIElement] ?? []
+        for key in ["AXFocusedWindow", "AXMainWindow"] {
+            if let value = attr(serviceRoot, key), CFGetTypeID(value) == AXUIElementGetTypeID() {
+                let node = value as! AXUIElement
+                if !candidates.contains(where: { CFEqual($0, node) }) { candidates.append(node) }
+            }
+        }
+        for window in candidates {
+            inspectedWindows += 1
+            var scanned = [AXUIElement]()
+            var header = false
+            var buttons = [AXUIElement]()
+            func scan(_ node: AXUIElement, _ depth: Int) {
+                guard ProcessInfo.processInfo.systemUptime - started < 19 else { fail("CONSENT_SCAN_TIMEOUT") }
+                guard depth < 15, scanned.count < 200,
+                      !scanned.contains(where: { CFEqual($0, node) }) else { return }
+                scanned.append(node)
+                var owner: pid_t = 0
+                guard AXUIElementGetPid(node, &owner) == .success,
+                      owner == service.processIdentifier else { return }
+                let role = attr(node, "AXRole") as? String ?? ""
+                if excluded.contains(role) { return }
+                if role == "AXStaticText" || role == "AXWindow" || role == "AXDialog" {
+                    for key in ["AXTitle", "AXValue", "AXDescription"] {
+                        if attr(node, key) as? String == "Ученик · Разрешить правку агента?" { header = true }
+                    }
+                }
+                if role == "AXButton" { buttons.append(node) }
+                for child in attr(node, "AXChildren") as? [AXUIElement] ?? [] { scan(child, depth + 1) }
+            }
+            scan(window, 0)
+            let titles = buttons.map { attr($0, "AXTitle") as? String ?? "" }
+            if header && titles.filter({ $0 == "Не менять" }).count == 1 &&
+                titles.filter({ $0 == "Разрешить эту редакцию" }).count == 1 {
+                matches.append((window, buttons, service.processIdentifier))
+            }
+        }
+    }
+    guard matches.count <= 1 else { fail("SYSTEM_CONSENT_AMBIGUOUS_\(matches.count)") }
+    guard let (_, buttons, servicePID) = matches.first else {
+        if action == "consent-decline" { fail("SYSTEM_CONSENT_NOT_FOUND") }
+        let output: [String: Any] = ["consent_found": false, "services": services.count,
+                                   "inspected_windows": inspectedWindows]
+        FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys]))
+        exit(0)
+    }
+    let buttonReport: [[String: Any]] = buttons.map { ["role": "AXButton", "labels": [attr($0, "AXTitle") as? String ?? ""]] }
+    if action == "consent-decline" {
+        let cancel = buttons.first { attr($0, "AXTitle") as? String == "Не менять" }!
+        guard AXUIElementPerformAction(cancel, kAXPressAction as CFString) == .success else { fail("CONSENT_DECLINE_FAILED") }
+    }
+    let output: [String: Any] = ["consent_found": true, "system_pid": servicePID,
+        "exact_header": true, "controls": buttonReport,
+        "clicked": action == "consent-decline" ? "Не менять" as Any : NSNull()]
+    FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys]))
+    exit(0)
 }
 if action == "click" {
     guard found.count == 1 else { fail("OWN_CONTROL_MATCHES_\(found.count)_\(wanted)") }

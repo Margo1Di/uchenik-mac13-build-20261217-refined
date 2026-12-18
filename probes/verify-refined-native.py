@@ -1,4 +1,4 @@
-"""Только собственный PID: настоящие Mac-кнопки, диалоги и отказ без записи."""
+"""Свой PID и точный системный диалог macOS: настоящие кнопки и отказ без записи."""
 from pathlib import Path
 import hashlib, json, os, subprocess, sys, time, sqlite3
 pid, home, out = int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
@@ -54,17 +54,23 @@ try:
     report['native_video_picker']='PASS'
     click('Знания агентам')
     click('Добавить')
+    before=ax('consent-inspect')
+    assert not before['consent_found'],'CONSENT_ALREADY_OPEN_BEFORE_REQUEST'
     click('Разрешить эту правку в Ученике')
     deadline=time.monotonic()+20
     while True:
-        found=ax();labels=[s for c in found['controls'] for s in c['labels']]
-        if 'Не менять' in labels or time.monotonic()>=deadline: break
+        found=ax('consent-inspect')
+        if found['consent_found'] or time.monotonic()>=deadline: break
         time.sleep(1)
     (out/'native-consent-controls.json').write_text(json.dumps(found,ensure_ascii=False,indent=2),encoding='utf-8')
-    assert 'Не менять' in labels,'NATIVE_CONSENT_NOT_FOUND'
-    shot('native-local-consent');click('Не менять');shot('native-consent-declined')
-    after=ax()
-    assert not any('Не менять' in c['labels'] for c in after['controls']),'NATIVE_CONSENT_NOT_DISMISSED'
+    assert found['consent_found'],'NATIVE_CONSENT_NOT_FOUND: '+json.dumps(found)
+    shot('native-local-consent')
+    decline=ax('consent-decline');time.sleep(1.5)
+    assert decline['clicked']=='Не менять'
+    shot('native-consent-declined')
+    after=ax('consent-inspect')
+    assert not after['consent_found'],'NATIVE_CONSENT_NOT_DISMISSED'
+    report['native_consent_decline']=decline
     agent=home/'synthetic-agents/.claude/agents/writer.md'
     assert hashlib.sha256(agent.read_bytes()).hexdigest()==os.environ['SYNTHETIC_AGENT_SHA256']
     c=sqlite3.connect((home/'uchenik.sqlite').as_uri()+'?mode=ro',uri=True)
