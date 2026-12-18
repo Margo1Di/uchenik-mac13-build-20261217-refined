@@ -19,6 +19,9 @@ guard AXIsProcessTrusted() else { fail("AX_NOT_TRUSTED") }
 app.activate(options: [.activateIgnoringOtherApps])
 let root = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(root, 2)
+// WKWebView создаёт дерево для вспомогательных средств только после их подключения.
+let manualAX = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+Thread.sleep(forTimeInterval: 2)
 func attr(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
     guard AXUIElementCopyAttributeValue(node, name as CFString, &result) == .success else { return nil }
@@ -41,14 +44,17 @@ var names = [[String: Any]]()
 var found = [AXUIElement]()
 var bars = [[String: Double]]()
 var count = 0
+var structure = [[String: Any]]()
 let started = ProcessInfo.processInfo.systemUptime
 func walk(_ node: AXUIElement, _ depth: Int) {
     count += 1
     guard count <= 7000, depth <= 35,
           ProcessInfo.processInfo.systemUptime - started < 15 else { fail("AX_SCAN_LIMIT") }
     var actual: pid_t = 0
-    guard AXUIElementGetPid(node, &actual) == .success, actual == pid else { return }
-    guard let role = attr(node, "AXRole") as? String, !excluded.contains(role) else { return }
+    guard AXUIElementGetPid(node, &actual) == .success else { return }
+    let role = attr(node, "AXRole") as? String ?? "unknown"
+    structure.append(["role": role, "pid": actual, "depth": depth])
+    guard actual == pid, !excluded.contains(role) else { return }
     if controls.contains(role) {
         let labels = [attr(node, "AXTitle") as? String, attr(node, "AXDescription") as? String]
             .compactMap { $0 }.filter { !$0.isEmpty }
@@ -66,6 +72,7 @@ if action == "click" {
 }
 let result: [String: Any] = ["windows": windows.count, "window_frames": windows.map { frame($0) },
     "controls": names, "scrollbars": bars, "nodes": count,
+    "structure": structure, "manual_accessibility_result": manualAX.rawValue,
     "elapsed_seconds": ProcessInfo.processInfo.systemUptime - started,
     "clicked": action == "click" ? wanted as Any : NSNull()]
 let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
