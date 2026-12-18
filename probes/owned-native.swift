@@ -50,7 +50,8 @@ func ownedProcess(_ actual: pid_t) -> Bool {
     if webProcesses[actual] != nil { return true }
     guard let running = NSRunningApplication(processIdentifier: actual),
           let executable = running.executableURL?.resolvingSymlinksInPath().path,
-          executable.hasPrefix("/System/Library/Frameworks/WebKit.framework/"),
+          (executable.hasPrefix("/System/Library/Frameworks/WebKit.framework/") ||
+           executable.hasPrefix("/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/")),
           executable.hasSuffix("/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent") else { return false }
     webProcesses[actual] = executable
     return true

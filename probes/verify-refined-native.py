@@ -15,12 +15,34 @@ def click(name):
 def shot(name):
     subprocess.run(['/usr/sbin/screencapture','-x',str(out/(name+'.png'))],check=True,timeout=15)
 
+def check_home(tree):
+    labels=['Позвать Ученика','Выбрать видео','Открыть платформу','Выбрать канал']
+    buttons=[]
+    for label in labels:
+        matches=[c for c in tree['controls'] if label in c['labels']]
+        assert len(matches)==1, 'HOME_CONTROL_'+label
+        buttons.append(matches[0]['frame'])
+    window=tree['window_frames'][0]
+    for b in buttons:
+        assert b['width']>0 and b['height']>0
+        assert window['x'] <= b['x'] and b['x']+b['width'] <= window['x']+window['width']+1
+        assert window['y'] <= b['y'] and b['y']+b['height'] <= window['y']+window['height']+1
+    assert buttons[0]['x'] < buttons[1]['x'] and buttons[2]['x'] < buttons[3]['x'], 'HOME_NOT_TWO_COLUMNS'
+    assert buttons[0]['y'] < buttons[2]['y'] and buttons[1]['y'] < buttons[3]['y'], 'HOME_NOT_TWO_ROWS'
+    assert not [b for b in tree['scrollbars'] if b.get('height',0)>100 and b.get('width',0)>0], 'HOME_VERTICAL_SCROLLBAR'
+    return {'status':'PASS','window':window,'buttons':buttons,'vertical_scrollbars':0}
+
 try:
     time.sleep(3)
     start=ax();(out/'native-controls.json').write_text(json.dumps(start,ensure_ascii=False,indent=2),encoding='utf-8')
     names=' '.join(s for c in start['controls'] for s in c['labels'])
     assert all(x in names for x in ['Позвать Ученика','Выбрать видео','Открыть платформу','Выбрать канал'])
+    report['home_light']=check_home(start)
     shot('native-home')
+    click('Тёмная')
+    dark=ax();(out/'native-home-dark-controls.json').write_text(json.dumps(dark,ensure_ascii=False,indent=2),encoding='utf-8')
+    report['home_dark']=check_home(dark)
+    shot('native-home-dark');click('Светлая')
     click('Позвать Ученика');shot('native-webinar-together')
     click('Учится сам');shot('native-webinar-alone')
     click('Главная');click('Выбрать видео');shot('native-video')
