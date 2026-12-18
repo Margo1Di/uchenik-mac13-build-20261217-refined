@@ -168,6 +168,8 @@ jobs:
           PYTHON
           python probes/install-mac-dependencies.py
           mkdir -p mac-evidence
+          swiftc probes/owned-native.swift -o "$RUNNER_TEMP/uchenik-native-ax"
+          echo "UCHENIK_NATIVE_AX=$RUNNER_TEMP/uchenik-native-ax" >> "$GITHUB_ENV"
       - name: Prepare scoped TCC permissions on disposable hosted Mac
         id: tcc
         timeout-minutes: 2
@@ -197,6 +199,7 @@ jobs:
           source "$RUNNER_TEMP/uchenik-tcc-grant.sh"
           python_path="$(python -I -c 'import sys; from pathlib import Path; print(Path(sys.executable).resolve())')"
           {
+            grant_tcc kTCCServiceAccessibility "$UCHENIK_NATIVE_AX" 1
             for client in /bin/bash /usr/bin/osascript "$python_path" /usr/sbin/screencapture /opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisioner; do
               if test -x "$client"; then
                 grant_tcc kTCCServiceScreenCapture "$client" 1

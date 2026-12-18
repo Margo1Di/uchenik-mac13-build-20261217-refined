@@ -2,37 +2,10 @@
 from pathlib import Path
 import hashlib, json, os, subprocess, sys, time, sqlite3
 pid, home, out = int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-report = {'status':'FAIL','pid':pid,'mechanism':'System Events AX, exact PID; no edit/document values'}
-script = r'''function run(args) {
- var pid=Number(args[0]), action=args[1], wanted=args[2]||'', started=Date.now(), count=0;
- var se=Application('System Events'), matches=se.applicationProcesses.whose({unixId:pid})();
- if(matches.length!==1) throw Error('OWN_PROCESS_NOT_UNIQUE');
- var proc=matches[0]; proc.frontmost=true;
- var found=[], names=[], wins=proc.windows();
- function walk(node,depth) {
-  if(++count>7000 || depth>35 || Date.now()-started>10000) throw Error('AX_SCAN_LIMIT');
-  var role='';try{role=node.role();}catch(e){return;}
-  if(['AXTextField','AXTextArea','AXSecureTextField','AXDocument'].indexOf(role)>=0)return;
-  if(['AXButton','AXRadioButton','AXCheckBox','AXLink','AXMenuItem'].indexOf(role)>=0) {
-   var labels=[];try{labels.push(String(node.name()||''));}catch(e){}
-   try{labels.push(String(node.description()||''));}catch(e){}
-   labels=labels.filter(function(x){return x.length>0;});
-   names.push({role:role,labels:labels});
-   if(labels.indexOf(wanted)>=0)found.push(node);
-  }
-  var children=[];try{children=node.uiElements();}catch(e){}
-  for(var i=0;i<children.length;i++)walk(children[i],depth+1);
- }
- for(var i=0;i<wins.length;i++)walk(wins[i],0);
- if(action==='click'){
-  if(found.length!==1)throw Error('OWN_CONTROL_MATCHES_'+found.length+'_'+wanted);
-  found[0].click();
- }
- return JSON.stringify({windows:wins.length,controls:names,clicked:action==='click'?wanted:null});
-}'''
-js = out/'owned-native.jxa';js.write_text(script,encoding='utf-8')
+report = {'status':'FAIL','pid':pid,'mechanism':'Direct native AX, exact PID; no edit/document values'}
+helper = Path(os.environ['UCHENIK_NATIVE_AX']).resolve(strict=True)
 def ax(action='inspect', name=''):
-    done=subprocess.run(['osascript','-l','JavaScript',str(js),str(pid),action,name],capture_output=True,text=True,timeout=18)
+    done=subprocess.run([str(helper),str(pid),action,name],capture_output=True,text=True,timeout=22)
     if done.returncode: raise RuntimeError(done.stderr[:1000])
     return json.loads(done.stdout)
 def click(name):
@@ -73,8 +46,8 @@ try:
 except Exception as exc:
     report['error']=type(exc).__name__+': '+str(exc)[:2000]
     try:
-        (out/'native-failure-controls.json').write_text(json.dumps(ax(),ensure_ascii=False,indent=2),encoding='utf-8')
         shot('native-failure')
+        (out/'native-failure-controls.json').write_text(json.dumps(ax(),ensure_ascii=False,indent=2),encoding='utf-8')
     except Exception as diagnostic:
         report['diagnostic_error']=str(diagnostic)[:1000]
     raise
