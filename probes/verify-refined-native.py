@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib, json, os, subprocess, sys, time, sqlite3
 pid, home, out = int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-report = {'status':'FAIL','pid':pid,'mechanism':'Direct native AX, exact PID; no edit/document values'}
+report = {'status':'FAIL','pid':pid,'mechanism':'Native AX from exact app window; system WebKit descendants only; no edit/document values'}
 helper = Path(os.environ['UCHENIK_NATIVE_AX']).resolve(strict=True)
 def ax(action='inspect', name=''):
     done=subprocess.run([str(helper),str(pid),action,name],capture_output=True,text=True,timeout=22)
